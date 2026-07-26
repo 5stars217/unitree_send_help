@@ -1,0 +1,85 @@
+# G1 humanoid — LLM intent layer (English), chat_go 1.9.1.62 (fw 1.4.4.0/1.4.5.0)
+
+## ⚠️ Provenance note — read first
+**The G1 has NO client-side system prompt.** Unlike the Go2's pet_go (which composes its
+full prompt on-device — see `unitree_go2/analysis/t1/SYSTEM_PROMPT_pet_go_full_EN.md`),
+the G1's chat_go sends the cloud only a role *name* (`robot.py:417-423`: `set_role` =
+`basic_config['name']`) plus per-question context. The actual system prompt lives
+**server-side at gpt-proxy.unitree.com and cannot be audited from the firmware.**
+This document is therefore NOT a prompt reconstruction. It is the complete
+**client-visible intent layer**: what the firmware defines about the LLM channel —
+the action vocabulary the model's text output compiles into, the dispatch that executes
+it, and every message the robot sends the (unauthenticated-TLS) server. Nothing below
+is inferred; every item is from shipped source with file:line citations.
+
+## 1. What the robot sends the LLM service (per session / per question)
+| Message | Content | Source |
+|---|---|---|
+| `set_role` | robot's configured name (string only — no persona text, no instructions) | robot.py:417-423 |
+| `exhibition_point_upload` | the owner's knowledge base / exhibition points (uploaded wholesale) | robot.py:395-415 |
+| `question` | `{sn, uid, question (ASR text), vision (camera frame), speech}` | robot.py:452-466 |
+Channel: `wss://gpt-proxy.unitree.com:6080/api/agent/stream`, TLS verification disabled
+(CERT_NONE, no hostname check — websocketer.py:19,66-68), no authentication beyond the SN.
+
+## 2. The action vocabulary the server's replies drive (the model's "motor cortex")
+LLM reply text is regex-scanned for `name(args)` calls (action_thread.py:1040-1043) and
+dispatched via a client-side name→command map (action_thread.py:974-1019). **This map is
+the only enforcement layer**; there is no server-side signing and no proximity guard on
+any entry (unlike Go2 pet_go's single 0.8 m check).
+
+### 2a. Combat/"boxing" actions — `BoxName2Id` (const.py:98-126), executed via sport api 7108
+| LLM token | id | English |
+|---|---|---|
+| `straight_punch` | 0 | Straight punch |
+| `left_hook` | 1 | Left hook |
+| `right_hook` | 2 | Right hook |
+| `low_hook` | 3 | Low hook / body hook |
+| `continuous_straight_punch` | 40 | Continuous straight punches |
+| `front_kick` | 20 | Front kick |
+| `left_side_kick` | 21 | Left side kick |
+| `right_side_kick` | 22 | Right side kick |
+| `knee_kick` | 23 | Knee strike |
+| **`attack`** | **41** | **"Attack" (composite offensive sequence)** |
+| `turn_around` | 60 | Turn around |
+| `left_dodge` / `right_dodge` / `back_dodge` | 61/62/63 | Dodges |
+| `box_stance` | 80 | Fighting stance ("ready" — 预备) |
+| `block` | 64 | Block/guard (格挡) |
+| `taunt2` / `taunt3` | 81/82 | Taunts |
+| `cheering1-4` | 101/103/102/100 | Celebrations (leg raise, chest pound, right-hook cheer, both-arms cheer) |
+| `fall2stand` | 200 | Get up from fall |
+| `get_down` | 201 | Kneel down |
+
+### 2b. General motion/manipulation dispatch (action_thread.py:974-1019)
+`arm`, `dodge`, `leg`, `taunt`, `cheering` (route into 2a), `walking`, `start_rotate`/`do_rotate`,
+`stand_up`, `sit_down`, `rise_sit`, `squat`, `hand_task`, `navigate`, `control_navigation`,
+`start_auto_nav`/`end_auto_nav`, `change_sport_mode`, `kiss`, `hug`, `hand_up`, `clap`,
+`high_five`, `wave`, `shake_hand`, `release_arm`, `reject`, `ultraman_ray`,
+`do_normal_arm`, `do_vision_task`, `take_picture`, `get_down`, `stop_sport`.
+Mode gating: `set_standup_mode` (action_thread.py:795-870) auto-switches the FSM into
+"box mode" 502; the only precondition is that the robot is already in a motion-control
+FSM state (else it speaks a prompt — line 835). **No obstacle, proximity, or human-
+presence input is consulted anywhere in this path.**
+
+## 3. Security-relevant properties of this layer (all source-cited)
+1. **No client-side prompt** → the behavioral policy for a humanoid with punch/kick
+   primitives is fully opaque to owners, auditors, and regulators; only Unitree can see
+   or change it, and only the action map above bounds what a (compromised, confused, or
+   injected) model can do.
+2. **The action map is the sole enforcement**, evaluated client-side by regex+dict
+   lookup on whatever text arrives over an unauthenticated-TLS websocket.
+3. **No proximity guard exists on the G1** — the Go2's (fail-open, toggleable) 0.8 m
+   check has no counterpart here; `attack`/punches/kicks dispatch unconditionally once
+   in box mode.
+4. The channel's endpoint is **runtime-repointable via an unauthenticated DDS request**
+   (api 1010 `update_llm_api`, config_thread.py:172-179 — reported separately), and the
+   config's `token` field is never sent or checked.
+5. Historical note: chat_go 1.9.0.14 (fw ≤1.3.0.11) had a live server-message →
+   `perform_cmd(shell=True)` path (removed in 1.9.1.62 without notice), and the older
+   build had **no** combat map — the punch/kick/attack vocabulary is a *recent addition*
+   that arrived together with the G1's boxing feature set.
+
+## 4. How the real G1 system prompt could be obtained (bench options, not done)
+- Prompt-extraction against the robot's own live session (owner-authorized product use);
+- Unitree disclosure cooperation (ask for it in the advisory response);
+- It is NOT recoverable from firmware, the app, or a fake-server capture (the server
+  holds it; the client never sees it).
